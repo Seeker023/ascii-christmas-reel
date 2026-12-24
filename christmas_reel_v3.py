@@ -198,6 +198,7 @@ class MicroCanvas:
         alpha_mask: np.ndarray | None = None,
         brightness: float = 1.0,
         bg_tint: float = 0.24,
+        phrase_grid: np.ndarray | None = None,
     ) -> None:
         """Blit a pre-sampled true-color image directly onto the micro-ASCII canvas."""
         gh, gw = lum_grid.shape
@@ -224,7 +225,10 @@ class MicroCanvas:
         dst_fg = self.fg[r0:r1, c0:c1]
         dst_bg = self.bg[r0:r1, c0:c1]
 
-        dst_c[active] = c_ids[active]
+        if phrase_grid is not None:
+            dst_c[active] = phrase_grid[r0:r1, c0:c1][active]
+        else:
+            dst_c[active] = c_ids[active]
         # Crisp high-contrast symbols sitting over near-pure dark navy/black
         dst_fg[active] = np.clip(sub_rgb[active] * 1.75, 0.0, 255.0)
         dst_bg[active] = np.clip(sub_rgb[active] * bg_tint, 0.0, 255.0)
@@ -563,6 +567,7 @@ def build_parchment_card_rgba(
     mono_font: ImageFont.FreeTypeFont,
     type_progress: float,
     t: float,
+    only_merry: bool = False,
 ) -> np.ndarray:
     """Return RGBA card with aged vignette, fibers, engraved filigree, and exact text."""
     cw, ch = 680, 420
@@ -604,8 +609,9 @@ def build_parchment_card_rgba(
     draw.line((cw // 2 + 18, 68, cw // 2 + 90, 68), fill=ink_gold, width=2)
     draw.polygon([(cw // 2, 60), (cw // 2 + 9, 68), (cw // 2, 76), (cw // 2 - 9, 68)], fill=ink_crimson)
 
-    # Typewriter reveal of exact two lines
-    total_chars = len(LETTER_LINE_1) + len(LETTER_LINE_2)
+    # Typewriter reveal (either "Merry Christmas" only, or both lines)
+    active_sub = "" if only_merry else LETTER_LINE_2
+    total_chars = len(LETTER_LINE_1) + len(active_sub)
     shown = int(round(clamp(type_progress) * total_chars))
     n1 = min(shown, len(LETTER_LINE_1))
     n2 = max(0, shown - len(LETTER_LINE_1))
@@ -613,21 +619,23 @@ def build_parchment_card_rgba(
 
     b1 = draw.textbbox((0, 0), LETTER_LINE_1, font=title_font)
     w1 = b1[2] - b1[0]
-    tx1, ty1 = (cw - w1) // 2, 118
+    tx1 = (cw - w1) // 2
+    ty1 = 166 if only_merry else 118
     # Tiny letterpress shadow
     draw.text((tx1 + 1, ty1 + 2), LETTER_LINE_1[:n1], fill=(210, 195, 170, 220), font=title_font)
     draw.text((tx1, ty1), LETTER_LINE_1[:n1] + ("|" if cursor_on and n2 == 0 else ""), fill=ink_crimson, font=title_font)
 
-    # Subtle divider between title and subtitle
-    if n1 >= len(LETTER_LINE_1):
-        draw.line((cw // 2 - 120, 196, cw // 2 - 12, 196), fill=ink_soft, width=1)
-        draw.line((cw // 2 + 12, 196, cw // 2 + 120, 196), fill=ink_soft, width=1)
-        draw.ellipse((cw // 2 - 4, 192, cw // 2 + 4, 200), fill=ink_gold)
+    if not only_merry:
+        # Subtle divider between title and subtitle
+        if n1 >= len(LETTER_LINE_1):
+            draw.line((cw // 2 - 120, 196, cw // 2 - 12, 196), fill=ink_soft, width=1)
+            draw.line((cw // 2 + 12, 196, cw // 2 + 120, 196), fill=ink_soft, width=1)
+            draw.ellipse((cw // 2 - 4, 192, cw // 2 + 4, 200), fill=ink_gold)
 
-    b2 = draw.textbbox((0, 0), LETTER_LINE_2, font=sub_font)
-    w2 = b2[2] - b2[0]
-    tx2, ty2 = (cw - w2) // 2, 220
-    draw.text((tx2, ty2), LETTER_LINE_2[:n2] + ("|" if cursor_on and n2 > 0 else ""), fill=ink_dark, font=sub_font)
+        b2 = draw.textbbox((0, 0), active_sub, font=sub_font)
+        w2 = b2[2] - b2[0]
+        tx2, ty2 = (cw - w2) // 2, 220
+        draw.text((tx2, ty2), active_sub[:n2] + ("|" if cursor_on and n2 > 0 else ""), fill=ink_dark, font=sub_font)
 
     # Subtle footer dots once finished
     if type_progress > 0.85:
@@ -868,6 +876,8 @@ class ReelV3Renderer:
             size=16,
         )
         self.show_editor = EDITOR_ENABLED
+        self.only_merry = False
+        self.phrase_grid: np.ndarray | None = None
         self.atlas = build_glyph_atlas(self.micro_font)
         self.buf = MicroCanvas()
 
@@ -910,7 +920,7 @@ class ReelV3Renderer:
     def _draw_envelope_scene(self, t: float, top_r: int, flap_open: float, glow: float) -> None:
         """Render the photorealistic studio envelope as crisp readable ASCII."""
         if flap_open <= 0.01:
-            self.buf.blit_image_ascii(self.env_rgb, self.env_lum, top_r, self.env_left, bg_tint=0.05)
+            self.buf.blit_image_ascii(self.env_rgb, self.env_lum, top_r, self.env_left, bg_tint=0.05, phrase_grid=self.phrase_grid)
             return
 
         for r in range(top_r, min(ROWS, top_r + self.env_h)):
@@ -949,9 +959,9 @@ class ReelV3Renderer:
                 span = int(round((self.env_w * 0.5) * (1.0 - dr / max(flap_dst_h, 1))))
                 cx_l = self.env_w // 2
                 fmask[dr, max(0, cx_l - span):min(self.env_w, cx_l + span)] = True
-            self.buf.blit_image_ascii(flap_rgb, flap_lum, top_r, self.env_left, alpha_mask=fmask, bg_tint=0.05)
+            self.buf.blit_image_ascii(flap_rgb, flap_lum, top_r, self.env_left, alpha_mask=fmask, bg_tint=0.05, phrase_grid=self.phrase_grid)
 
-        self.buf.blit_image_ascii(self.env_rgb, self.env_lum, top_r, self.env_left, alpha_mask=~self.env_flap_mask, bg_tint=0.05)
+        self.buf.blit_image_ascii(self.env_rgb, self.env_lum, top_r, self.env_left, alpha_mask=~self.env_flap_mask, bg_tint=0.05, phrase_grid=self.phrase_grid)
 
     def _render_letter_scene(self, t: float) -> np.ndarray:
         local = t - T_OPEN_END
@@ -968,7 +978,7 @@ class ReelV3Renderer:
         frame = self.buf.render(self.atlas)
         frame = apply_bloom(frame, threshold=148, strength=0.22)
 
-        card_rgba = build_parchment_card_rgba(self.card_title, self.card_sub, self.card_mono, type_prog, t)
+        card_rgba = build_parchment_card_rgba(self.card_title, self.card_sub, self.card_mono, type_prog, t, only_merry=self.only_merry)
         card_x = (WIDTH - card_rgba.shape[1]) // 2
         target_y = (self.env_top - 33) * CELL_H
         start_y = (self.env_top + 5) * CELL_H
@@ -977,7 +987,7 @@ class ReelV3Renderer:
         composite_card_with_shadow(frame, card_rgba, card_x, card_y, pocket_y)
 
         pbuf = MicroCanvas()
-        pbuf.blit_image_ascii(self.env_rgb, self.env_lum, self.env_top, self.env_left, alpha_mask=self.env_pocket_mask, bg_tint=0.05)
+        pbuf.blit_image_ascii(self.env_rgb, self.env_lum, self.env_top, self.env_left, alpha_mask=self.env_pocket_mask, bg_tint=0.05, phrase_grid=self.phrase_grid)
         pimg = pbuf.render(self.atlas)
         py1 = pocket_y
         py2 = min(HEIGHT, (self.env_top + self.env_h) * CELL_H)
@@ -1031,7 +1041,7 @@ class ReelV3Renderer:
 
             if p > 0.50:
                 early_slide = ease_out_cubic(clamp((p - 0.50) / 0.50)) * 0.30
-                card_rgba = build_parchment_card_rgba(self.card_title, self.card_sub, self.card_mono, 0.0, t)
+                card_rgba = build_parchment_card_rgba(self.card_title, self.card_sub, self.card_mono, 0.0, t, only_merry=self.only_merry)
                 card_x = (WIDTH - card_rgba.shape[1]) // 2
                 target_y = (self.env_top - 33) * CELL_H
                 start_y = (self.env_top + 5) * CELL_H
@@ -1040,7 +1050,7 @@ class ReelV3Renderer:
                 composite_card_with_shadow(frame, card_rgba, card_x, card_y, pocket_y)
 
                 pbuf = MicroCanvas()
-                pbuf.blit_image_ascii(self.env_rgb, self.env_lum, self.env_top, self.env_left, alpha_mask=self.env_pocket_mask, bg_tint=0.05)
+                pbuf.blit_image_ascii(self.env_rgb, self.env_lum, self.env_top, self.env_left, alpha_mask=self.env_pocket_mask, bg_tint=0.05, phrase_grid=self.phrase_grid)
                 pimg = pbuf.render(self.atlas)
                 py1 = pocket_y
                 py2 = min(HEIGHT, (self.env_top + self.env_h) * CELL_H)
@@ -1079,7 +1089,7 @@ class ReelV3Renderer:
                 lead = np.exp(-((self.rose_grow_order - grow_p) ** 2) * 140.0) * 0.55
                 rgb_grow = np.clip(self.rose_rgb * (1.0 + lead)[..., None], 0.0, 255.0)
                 lum_grow = np.clip(self.rose_lum * (1.0 + lead), 0.0, 1.0)
-                self.buf.blit_image_ascii(rgb_grow, lum_grow, top_r=0, left_c=0, alpha_mask=grow_mask, brightness=1.05, bg_tint=0.05)
+                self.buf.blit_image_ascii(rgb_grow, lum_grow, top_r=0, left_c=0, alpha_mask=grow_mask, brightness=1.05, bg_tint=0.05, phrase_grid=self.phrase_grid)
 
             rose_frame = self.buf.render(self.atlas)
             # Composite drawn-in rose glyphs cleanly over fading letter layer
@@ -1097,7 +1107,7 @@ class ReelV3Renderer:
         breath = 1.0 + 0.06 * math.sin(local * 1.35)
         lum_anim = np.clip(self.rose_lum * (breath + 0.09 * wave), 0.0, 1.0)
         rgb_anim = np.clip(self.rose_rgb * (breath + 0.09 * wave)[..., None], 0.0, 255.0)
-        self.buf.blit_image_ascii(rgb_anim, lum_anim, top_r=0, left_c=0, brightness=1.05, bg_tint=0.05)
+        self.buf.blit_image_ascii(rgb_anim, lum_anim, top_r=0, left_c=0, brightness=1.05, bg_tint=0.05, phrase_grid=self.phrase_grid)
 
         frame = self.buf.render(self.atlas)
         zoom = 1.0 + 0.03 * math.sin(local * 0.72)
@@ -1158,14 +1168,33 @@ def render_mp4(renderer: ReelV3Renderer, output_path: Path) -> int:
     return 0
 
 
+def build_phrase_id_grid(phrase: str) -> np.ndarray:
+    """Tile a repeating text phrase across the (ROWS, COLS) grid with slight row stagger."""
+    grid = np.full((ROWS, COLS), SPACE_ID, dtype=np.int32)
+    plen = len(phrase)
+    if plen == 0:
+        return grid
+    ids = [CHAR_TO_ID.get(ch, SPACE_ID) for ch in phrase]
+    for r in range(ROWS):
+        offset = (r * 3) % plen
+        for c in range(COLS):
+            grid[r, c] = ids[(c + offset) % plen]
+    return grid
+
+
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Render realism micro-ASCII Christmas Reel v3.")
+    parser = argparse.ArgumentParser(description="Render realism ASCII Christmas Reel v3.")
     parser.add_argument("--preview", action="store_true", help="Save keyframe PNG previews.")
     parser.add_argument("--no-editor", action="store_true", help="Hide the bottom live code editor panel.")
+    parser.add_argument("--only-merry", action="store_true", help="Show only 'Merry Christmas' on the letter card.")
+    parser.add_argument("--phrase", type=str, default="", help="Spell the envelope & rose out of a repeating phrase (e.g. 'I LOVE YOU ').")
     parser.add_argument("--out", type=Path, default=DEFAULT_OUT_MP4, help="Output MP4 path.")
     args = parser.parse_args()
     renderer = ReelV3Renderer()
     renderer.show_editor = not args.no_editor
+    renderer.only_merry = args.only_merry
+    if args.phrase:
+        renderer.phrase_grid = build_phrase_id_grid(args.phrase)
     if args.preview:
         save_previews(renderer, OUT_DIR / "preview_v3_editor")
         return 0
